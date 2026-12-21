@@ -113,6 +113,8 @@
   }
 }
 
+#formStatus:not(:empty){padding:12px 16px;font-size:14px;background:#202820;color:#e7ffba;border-left:3px solid #d6ff62}
+#formStatus[data-state="error"]{background:#401d20;color:#ffdfda;border-color:#ff9086}
 </style>
 <meta name="description" content="VELQ is a collaborative digital studio building thoughtful, modern websites for businesses.">
 <meta name="theme-color" content="#090a0b">
@@ -258,11 +260,10 @@
       <div class="contact-grid">
         <div class="contact-intro reveal"><p>Tell us what you're building. Share a few details and we'll get back to you to discuss the right next step.</p><a class="email-link" href="mailto:velqstudio@gmail.com">velqstudio@gmail.com <span>↗</span></a><div class="contact-details"><span class="mono">MUMBAI, INDIA</span><a href="https://wa.me/917028950630" target="_blank" rel="noopener">WHATSAPP ↗</a></div></div>
         <form class="enquiry-form reveal" id="enquiryForm">
-          <div class="form-row"><label>YOUR NAME<input name="name" autocomplete="name" placeholder="Your full name" required></label><label>BUSINESS NAME<input name="business" placeholder="Your business" required></label></div>
-          <div class="form-row"><label>EMAIL ADDRESS<input name="email" type="email" autocomplete="email" placeholder="you@example.com" required></label><label>PHONE / WHATSAPP<input name="phone" type="tel" autocomplete="tel" placeholder="+91" required></label></div>
+          <div class="form-row"><label>YOUR NAME<input name="name" minlength="2" maxlength="100" autocomplete="name" placeholder="Your full name" required></label><label>BUSINESS NAME<input name="business" maxlength="120" placeholder="Your business" required></label></div>
+          <div class="form-row"><label>EMAIL ADDRESS<input name="email" maxlength="180" type="email" autocomplete="email" placeholder="you@example.com" required></label><label>PHONE / WHATSAPP<input name="phone" maxlength="32" type="tel" autocomplete="tel" placeholder="+91" required></label></div>
           <div class="form-row"><label>WHAT DO YOU NEED?<select name="service" required><option value="">Choose a service</option><option>New business website</option><option>Website redesign</option><option>Landing page</option><option>Enquiry form / integration</option><option>Something else</option></select></label><label>ESTIMATED BUDGET<select name="budget"><option value="">Select a range</option><option>Below ₹10,000</option><option>₹10,000 – ₹20,000</option><option>₹20,000 – ₹40,000</option><option>₹40,000+</option><option>Let's discuss</option></select></label></div>
-          <label>PROJECT DETAILS<textarea name="message" rows="3" placeholder="A little about your business and what you have in mind..." required></textarea></label>
-          <input type="hidden" name="form_started_at" id="formStartedAt" value="">
+          <label>PROJECT DETAILS<textarea name="message" minlength="2" maxlength="1800" rows="3" placeholder="A little about your business and what you have in mind..." required></textarea></label>
           <label class="consent-check"><input type="checkbox" name="privacy_consent" required><span>I agree that VELQ may use these details to respond to my enquiry. Read the <a href="/privacy-policy.html" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
           <button class="button button-light submit-button" type="submit">Send project enquiry <span>↗</span></button>
           <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;opacity:0;height:0;width:0">
@@ -375,66 +376,85 @@ nav.querySelectorAll("a").forEach((link) => {
 
 document.getElementById("year").textContent = new Date().getFullYear();
 
-// Secure enquiry submission through the VELQ Supabase Edge Function.
-const SUPABASE_URL = "https://xfekvvmaglqxklmtqnke.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhmZWt2dm1hZ2xxeGtsbXRxbmtlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU0NTkyOTIsImV4cCI6MjExMTAzNTI5Mn0.iOece7E2ecghG1sfn3UC-I3Yl6XfMPD1Zoz_Ia2CDgs";
-const enquiryForm = document.getElementById("enquiryForm");
-const formStartedAt = document.getElementById("formStartedAt");
-if (formStartedAt) formStartedAt.value = String(Date.now());
+async function submitToVelqInbox(form) {
+  // 1. Silent honeypot spam guard: ignore automated bots that fill hidden fields
+  if (String(form.website || form._hp || '').trim() !== '') {
+    return 'ignored-honeypot';
+  }
 
-if (enquiryForm) enquiryForm.addEventListener("submit", async (event) => {
+  // 2. Client-side 30-second cooldown guard against duplicate spam bursts
+  const cooldownMs = 30000;
+  try {
+    const lastSent = Number(localStorage.getItem("velq_intake_last_prj-mxxcy41d-fakm4p") || '0');
+    if (lastSent && Date.now() - lastSent < cooldownMs) {
+      throw new Error('Please wait 30 seconds before submitting another inquiry.');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Please wait')) throw err;
+  }
+
+  const res = await fetch('/api/inquiry', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({...form, sourceUrl: window.location.href})
+  });
+  if (!res.ok) throw new Error('Intake failed');
+  const { inquiryId } = await res.json();
+  if (!inquiryId) throw new Error('Missing confirmation');
+  try {
+    localStorage.setItem("velq_intake_last_prj-mxxcy41d-fakm4p", String(Date.now()));
+  } catch {}
+  return inquiryId;
+}
+
+const enquiryForm = document.getElementById("enquiryForm");
+const notice = document.getElementById("formStatus");
+function showNotice(text, state) {
+  notice.dataset.state = state;
+  notice.setAttribute("role", state === "error" ? "alert" : "status");
+  notice.textContent = text;
+}
+enquiryForm.addEventListener("invalid", event => {
+  if (!enquiryForm.elements.website.value.trim()) showNotice(event.target.validationMessage, "error");
+}, true);
+
+enquiryForm.addEventListener("submit", async event => {
   event.preventDefault();
-  if (!enquiryForm.reportValidity()) return;
-  const status = document.getElementById("formStatus");
   const button = enquiryForm.querySelector(".submit-button");
   const data = new FormData(enquiryForm);
-  if (data.get("website")) return;
-  if (!data.get("privacy_consent")) {
-    status.textContent = "Please agree to the privacy notice before submitting.";
-    return;
-  }
-  const payload = {
-    name: String(data.get("name") || "").trim(),
-    business: String(data.get("business") || "").trim(),
-    email: String(data.get("email") || "").trim(),
-    phone: String(data.get("phone") || "").trim(),
-    service: String(data.get("service") || "").trim(),
-    budget: String(data.get("budget") || "Not specified").trim(),
-    message: String(data.get("message") || "").trim(),
-    website: String(data.get("website") || "")
-  };
+  const read = key => String(data.get(key) || "").trim();
+  const website = read("website");
+  if (website || button.disabled || !enquiryForm.reportValidity()) return;
+  const name = read("name"), email = read("email"), details = read("message");
+  const fail = text => showNotice(text, "error");
+  if (name.length < 2) return fail("Enter at least two characters for your name.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail("Enter a valid email address.");
+  if (details.length < 2) return fail("Enter at least two characters in project details.");
+  const message = [details, "Business: " + read("business"), "Estimated budget: " + (read("budget") || "Not specified")].join("\n");
+  const planName = read("planName");
+  const pricing = planName ? {
+    planName, billingCycle: read("billingCycle"), planPriceInr: read("planPriceInr"),
+    onboardingFeeInr: read("onboardingFeeInr"), addonsTotalInr: read("addonsTotalInr"),
+    totalPriceInr: read("totalPriceInr")
+  } : {};
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
-  status.textContent = "Sending your enquiry securely…";
+  showNotice("Sending your enquiry…", "pending");
   try {
-    const response = await fetch(`${SUPABASE_URL}/functions/v1/submit-website-enquiry`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "apikey": SUPABASE_ANON_KEY,
-        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
-      },
-      body: JSON.stringify(payload),
-      mode: "cors",
-      credentials: "omit"
+    const id = await submitToVelqInbox({
+      name, email, phone: read("phone"), subject: read("subject") || read("service"),
+      message, website, ...pricing
     });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      if (response.status === 429) throw new Error("Too many attempts. Please wait a few minutes and try again.");
-      if (response.status === 400) throw new Error(result.error || "Please check your details and try again.");
-      throw new Error(result.error || "We couldn't submit your enquiry right now. Please try again shortly.");
-    }
-    status.textContent = "Thank you! Your enquiry has been received. VELQ will contact you soon.";
+    if (id === "ignored-honeypot") return showNotice("", "");
     enquiryForm.reset();
-    if (formStartedAt) formStartedAt.value = String(Date.now());
+    showNotice("Thank you! VELQ received your enquiry. We’ll contact you shortly.", "success");
   } catch (error) {
-    status.textContent = error.message || "Something went wrong. Please try again.";
+    fail(error.message?.startsWith("Please wait") ? error.message :
+      "We couldn’t send your enquiry. Please try again or email velqstudio@gmail.com.");
   } finally {
     button.disabled = false;
     button.removeAttribute("aria-busy");
   }
 });
-
 const glow = document.querySelector(".cursor-glow");
 if (window.matchMedia("(pointer:fine)").matches) {
   window.addEventListener("pointermove", (event) => {
